@@ -14,7 +14,9 @@ MENTOR combines a self-service marketing panel with a professional social media 
 - Customer support ticket submission and history
 - Admin-only order queue and status updates
 - Admin support inbox and ticket status updates
-- Rate limits, security headers and a required strong JWT signing secret
+- Rate limits, security headers, bounded PostgreSQL connection pooling and a required strong JWT signing secret
+- Database-aware health check at `/api/health` (returns HTTP 503 if PostgreSQL is unavailable)
+- GitHub Actions workflow for backend syntax and package metadata checks (`npm run check`)
 - Render Blueprint for the Node.js service and PostgreSQL database
 
 ## Run locally
