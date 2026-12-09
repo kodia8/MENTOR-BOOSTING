@@ -22,7 +22,12 @@ const services = [
  { id:"yt-plan", platform:"YouTube", name:"YouTube channel optimisation plan", description:"Channel positioning, metadata and content recommendations.", rate:2000, min:1, max:5, unit:"plan", eta:"2–4 business days" },
  { id:"fb-plan", platform:"Facebook", name:"Facebook page improvement plan", description:"Page setup, content direction and audience engagement guidance.", rate:1200, min:1, max:5, unit:"plan", eta:"2–3 business days" },
  { id:"x-plan", platform:"X", name:"X content strategy", description:"Post themes, profile positioning and publishing recommendations.", rate:1000, min:1, max:5, unit:"plan", eta:"2–3 business days" },
- { id:"creative", platform:"All platforms", name:"Social media creative design", description:"Branded post artwork prepared for your selected platform.", rate:800, min:1, max:20, unit:"design", eta:"2–3 business days" }
+ { id:"creative", platform:"All platforms", name:"Social media creative design", description:"Branded post artwork prepared for your selected platform.", rate:800, min:1, max:20, unit:"design", eta:"2–3 business days" },
+ { id:"content-calendar", platform:"All platforms", name:"Monthly content calendar", description:"A structured month of content themes, post ideas and suggested publishing dates.", rate:3500, min:1, max:3, unit:"calendar", eta:"3–5 business days" },
+ { id:"brand-kit", platform:"All platforms", name:"Social media brand starter kit", description:"A starter set of brand colours, profile presentation guidance and reusable post templates.", rate:5000, min:1, max:2, unit:"kit", eta:"4–6 business days" },
+ { id:"social-strategy", platform:"All platforms", name:"Social media growth strategy", description:"Audience research, channel priorities, content pillars and a practical action plan.", rate:4500, min:1, max:2, unit:"strategy", eta:"3–5 business days" },
+ { id:"campaign-setup", platform:"All platforms", name:"Advertising campaign setup consultation", description:"Guidance on campaign objectives, audience selection, creative and tracking. Advertising spend is not included.", rate:3000, min:1, max:3, unit:"consultation", eta:"2–4 business days" },
+ { id:"monthly-report", platform:"All platforms", name:"Social media performance report", description:"A clear report based on analytics supplied by the customer, with practical recommendations.", rate:1800, min:1, max:4, unit:"report", eta:"2–3 business days" }
 ];
 
 async function initialise() {
@@ -30,6 +35,12 @@ async function initialise() {
  CREATE TABLE IF NOT EXISTS users (
   id BIGSERIAL PRIMARY KEY, name VARCHAR(100) NOT NULL, email VARCHAR(180) UNIQUE NOT NULL,
   password_hash TEXT NOT NULL, role VARCHAR(20) NOT NULL DEFAULT 'CUSTOMER',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+ );
+ CREATE TABLE IF NOT EXISTS support_requests (
+  id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id),
+  subject VARCHAR(160) NOT NULL, message TEXT NOT NULL,
+  status VARCHAR(20) NOT NULL DEFAULT 'OPEN',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
  );
  CREATE TABLE IF NOT EXISTS orders (
@@ -95,6 +106,30 @@ app.post("/api/auth/login", async (req,res) => {
  } catch (e) { console.error(e); res.status(500).json({ error:"Sign in is temporarily unavailable." }); }
 });
 app.get("/api/me", auth(), (req,res) => res.json({ user:req.user }));
+app.post("/api/support", auth(), async (req,res) => {
+ try {
+  const subject = String(req.body.subject || "").trim().slice(0,160);
+  const message = String(req.body.message || "").trim().slice(0,3000);
+  if (subject.length < 4 || message.length < 10) return res.status(400).json({ error:"Enter a subject and a message of at least 10 characters." });
+  const result = await pool.query("INSERT INTO support_requests(user_id,subject,message) VALUES($1,$2,$3) RETURNING id,subject,status,created_at", [req.user.id,subject,message]);
+  res.status(201).json({ ticket:result.rows[0], message:"Your support request has been received." });
+ } catch (e) { console.error(e); res.status(500).json({ error:"Could not submit your support request." }); }
+});
+app.get("/api/support", auth(), async (req,res) => {
+ const result = await pool.query("SELECT id,subject,message,status,created_at FROM support_requests WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50", [req.user.id]);
+ res.json({ tickets:result.rows });
+});
+app.get("/api/admin/support", auth("ADMIN"), async (req,res) => {
+ const result = await pool.query("SELECT s.id,s.subject,s.message,s.status,s.created_at,u.name AS customer_name,u.email AS customer_email FROM support_requests s JOIN users u ON u.id=s.user_id ORDER BY s.created_at DESC LIMIT 200");
+ res.json({ tickets:result.rows });
+});
+app.patch("/api/admin/support/:id", auth("ADMIN"), async (req,res) => {
+ const status = String(req.body.status || "");
+ if (!["OPEN","IN_PROGRESS","RESOLVED"].includes(status)) return res.status(400).json({ error:"Invalid ticket status." });
+ const result = await pool.query("UPDATE support_requests SET status=$1 WHERE id=$2 RETURNING id,status", [status,req.params.id]);
+ if (!result.rowCount) return res.status(404).json({ error:"Support request not found." });
+ res.json({ ticket:result.rows[0] });
+});
 app.get("/api/orders", auth(), async (req,res) => {
  const result = await pool.query("SELECT id,service_name,target_url,quantity,unit_price,total,status,notes,created_at FROM orders WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100", [req.user.id]);
  res.json({ orders:result.rows });
