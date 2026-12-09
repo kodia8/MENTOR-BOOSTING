@@ -7,12 +7,21 @@ const { Pool } = require("pg");
 const path = require("path");
 
 const app = express();
+app.disable("x-powered-by");
+// Render terminates TLS at its proxy; trust one proxy hop for secure rate-limit IP handling.
+app.set("trust proxy", 1);
 const port = process.env.PORT || 10000;
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
  console.error("JWT_SECRET must be configured with at least 32 characters.");
  process.exit(1);
 }
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false });
+const pool = new Pool({
+ connectionString: process.env.DATABASE_URL,
+ ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false,
+ max: 10,
+ idleTimeoutMillis: 30000,
+ connectionTimeoutMillis: 10000
+});
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "20kb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }));
@@ -79,7 +88,15 @@ function auth(requiredRole) {
   } catch { return res.status(401).json({ error:"Your session has expired. Please sign in again." }); }
  };
 }
-app.get("/api/health", (req,res) => res.json({ status:"ok", app:"MENTOR", database:!!process.env.DATABASE_URL }));
+app.get("/api/health", async (req,res) => {
+ try {
+  await pool.query("SELECT 1");
+  res.json({ status:"ok", app:"MENTOR", database:"connected" });
+ } catch (error) {
+  console.error("Health check database failure:", error.message);
+  res.status(503).json({ status:"unavailable", app:"MENTOR", database:"disconnected" });
+ }
+});
 app.get("/api/services", (req,res) => res.json({ services }));
 app.post("/api/auth/register", async (req,res) => {
  try {
