@@ -69,6 +69,11 @@ async function initialise() {
  await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfilment_cost NUMERIC(12,2) NOT NULL DEFAULT 0");
  await pool.query("CREATE TABLE IF NOT EXISTS order_payments (id BIGSERIAL PRIMARY KEY, order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, amount NUMERIC(12,2) NOT NULL CHECK(amount > 0), recorded_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
  await pool.query("CREATE TABLE IF NOT EXISTS business_expenses (id BIGSERIAL PRIMARY KEY, title VARCHAR(160) NOT NULL, category VARCHAR(40) NOT NULL DEFAULT 'Other', amount NUMERIC(12,2) NOT NULL CHECK(amount > 0), recorded_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+
+ await pool.query("CREATE TABLE IF NOT EXISTS wallet_transactions (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id), amount NUMERIC(12,2) NOT NULL CHECK(amount <> 0), transaction_type VARCHAR(30) NOT NULL, description VARCHAR(200) NOT NULL, reference VARCHAR(100), recorded_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+ await pool.query("CREATE INDEX IF NOT EXISTS wallet_transactions_user_created_idx ON wallet_transactions(user_id,created_at DESC)");
+ await pool.query("CREATE TABLE IF NOT EXISTS withdrawal_requests (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id), amount NUMERIC(12,2) NOT NULL CHECK(amount >= 50), mpesa_phone VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'PENDING', admin_note VARCHAR(500), reviewed_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+ await pool.query("CREATE INDEX IF NOT EXISTS withdrawal_requests_status_created_idx ON withdrawal_requests(status,created_at DESC)");
  if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
   const email = process.env.ADMIN_EMAIL.toLowerCase();
   const found = await pool.query("SELECT id FROM users WHERE email=$1", [email]);
@@ -194,6 +199,68 @@ app.patch("/api/admin/orders/:id", auth("ADMIN"), async (req,res) => {
  const result = await pool.query("UPDATE orders SET status=COALESCE($1,status),notes=COALESCE(NULLIF($2,''),notes),fulfilment_type=COALESCE($3,fulfilment_type),provider_name=COALESCE($4,provider_name),fulfilment_cost=COALESCE($5,fulfilment_cost) WHERE id=$6 RETURNING id,status,notes,fulfilment_type,provider_name,fulfilment_cost", [status,notes,fulfilmentType,providerName,fulfilmentCost,req.params.id]);
  if (!result.rowCount) return res.status(404).json({ error:"Order not found." });
  res.json({ order:result.rows[0] });
+});
+
+
+app.get("/api/wallet", auth(), async (req,res) => {
+ try {
+  const balance = await pool.query("SELECT COALESCE(SUM(amount),0) AS balance FROM wallet_transactions WHERE user_id=$1",[req.user.id]);
+  const transactions = await pool.query("SELECT id,amount,transaction_type,description,reference,created_at FROM wallet_transactions WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100",[req.user.id]);
+  const withdrawals = await pool.query("SELECT id,amount,mpesa_phone,status,admin_note,created_at,updated_at FROM withdrawal_requests WHERE user_id=$1 ORDER BY created_at DESC LIMIT 50",[req.user.id]);
+  res.json({balance:Number(balance.rows[0].balance),minimumWithdrawal:50,transactions:transactions.rows,withdrawals:withdrawals.rows});
+ } catch(e){console.error(e);res.status(500).json({error:"Could not load wallet."});}
+});
+app.post("/api/wallet/withdrawals", auth(), async (req,res) => {
+ const amount=Number(req.body.amount), phone=String(req.body.phone||"").replace(/[\s-]/g,"");
+ const normalPhone=phone.startsWith("+254")?phone.slice(1):phone.startsWith("0")?"254"+phone.slice(1):phone;
+ if(!Number.isFinite(amount)||!Number.isInteger(amount)||amount<50||amount>1000000)return res.status(400).json({error:"Minimum withdrawal is KSh 50. Enter a whole-number amount."});
+ if(!/^254[17][0-9]{8}$/.test(normalPhone))return res.status(400).json({error:"Enter a valid Kenyan M-Pesa number, for example 07XXXXXXXX."});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[req.user.id]);
+  const bal=await client.query("SELECT COALESCE(SUM(amount),0) AS balance FROM wallet_transactions WHERE user_id=$1",[req.user.id]);
+  if(Number(bal.rows[0].balance)<amount){await client.query("ROLLBACK");return res.status(400).json({error:"Your available wallet balance is too low."});}
+  const pending=await client.query("SELECT id FROM withdrawal_requests WHERE user_id=$1 AND status IN ('PENDING','APPROVED') LIMIT 1",[req.user.id]);
+  if(pending.rowCount){await client.query("ROLLBACK");return res.status(409).json({error:"You already have a withdrawal being processed."});}
+  const saved=await client.query("INSERT INTO withdrawal_requests(user_id,amount,mpesa_phone) VALUES($1,$2,$3) RETURNING id,amount,mpesa_phone,status,created_at",[req.user.id,amount,normalPhone]);
+  await client.query("INSERT INTO wallet_transactions(user_id,amount,transaction_type,description,reference) VALUES($1,$2,'WITHDRAWAL_HOLD',$3,$4)",[req.user.id,-amount,"Withdrawal request reserved","WD-"+saved.rows[0].id]);
+  await client.query("COMMIT");
+  res.status(201).json({withdrawal:saved.rows[0],message:"Withdrawal request submitted for admin review."});
+ }catch(e){await client.query("ROLLBACK");console.error(e);res.status(500).json({error:"Could not submit withdrawal request."});}finally{client.release();}
+});
+app.get("/api/admin/wallet/withdrawals", auth("ADMIN"), async (req,res) => {
+ const result=await pool.query("SELECT w.id,w.amount,w.mpesa_phone,w.status,w.admin_note,w.created_at,u.name AS customer_name,u.email AS customer_email FROM withdrawal_requests w JOIN users u ON u.id=w.user_id ORDER BY w.created_at DESC LIMIT 300");
+ res.json({withdrawals:result.rows});
+});
+app.patch("/api/admin/wallet/withdrawals/:id", auth("ADMIN"), async (req,res) => {
+ const status=String(req.body.status||""), note=String(req.body.note||"").trim().slice(0,500);
+ if(!["APPROVED","PAID","REJECTED"].includes(status))return res.status(400).json({error:"Choose approve, mark paid, or reject."});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const found=await client.query("SELECT * FROM withdrawal_requests WHERE id=$1 FOR UPDATE",[req.params.id]);
+  if(!found.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"Withdrawal not found."});}
+  const w=found.rows[0];
+  if(w.status==="PENDING" && status==="PAID"){await client.query("ROLLBACK");return res.status(400).json({error:"Approve the request before marking it paid."});}
+  if(w.status!=="PENDING" && !(w.status==="APPROVED" && status==="PAID")){await client.query("ROLLBACK");return res.status(409).json({error:"This withdrawal has already been reviewed."});}
+  if(status==="REJECTED")await client.query("INSERT INTO wallet_transactions(user_id,amount,transaction_type,description,reference,recorded_by) VALUES($1,$2,'WITHDRAWAL_RELEASE','Rejected withdrawal refunded',$3,$4)",[w.user_id,w.amount,"WD-"+w.id,req.user.id]);
+  const updated=await client.query("UPDATE withdrawal_requests SET status=$1,admin_note=$2,reviewed_by=$3,updated_at=NOW() WHERE id=$4 RETURNING id,status,admin_note,updated_at",[status,note,req.user.id,w.id]);
+  await client.query("COMMIT");
+  res.json({withdrawal:updated.rows[0],message:status==="PAID"?"Withdrawal marked paid. Complete the M-Pesa transfer separately and retain its receipt.":status==="REJECTED"?"Withdrawal rejected and funds returned to customer wallet.":"Withdrawal approved. Complete the M-Pesa transfer, then mark it paid."});
+ }catch(e){await client.query("ROLLBACK");console.error(e);res.status(500).json({error:"Could not update withdrawal."});}finally{client.release();}
+});
+app.post("/api/admin/wallet/credit", auth("ADMIN"), async (req,res) => {
+ const email=String(req.body.email||"").trim().toLowerCase(), amount=Number(req.body.amount), reason=String(req.body.reason||"").trim().slice(0,180);
+ if(!email||!Number.isFinite(amount)||amount<=0||amount>1000000||!reason)return res.status(400).json({error:"Enter customer email, positive amount and a reason."});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const user=await client.query("SELECT id FROM users WHERE email=$1 AND role='CUSTOMER' FOR UPDATE",[email]);
+  if(!user.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"Customer account not found."});}
+  const saved=await client.query("INSERT INTO wallet_transactions(user_id,amount,transaction_type,description,recorded_by) VALUES($1,$2,'ADMIN_CREDIT',$3,$4) RETURNING id,amount,description,created_at",[user.rows[0].id,amount,reason,req.user.id]);
+  await client.query("COMMIT");res.status(201).json({transaction:saved.rows[0]});
+ }catch(e){await client.query("ROLLBACK");console.error(e);res.status(500).json({error:"Could not credit wallet."});}finally{client.release();}
 });
 
 app.get("/api/admin/finance", auth("ADMIN"), async (req,res) => {
