@@ -13,7 +13,7 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "20kb" }));
 app.use("/api/auth", rateLimit({ windowMs: 15 * 60 * 1000, limit: 30 }));
 app.use("/api/orders", rateLimit({ windowMs: 15 * 60 * 1000, limit: 40 }));
-app.use(express.static(__dirname));
+// Serve only the application page; never expose server source or environment files.
 
 const services = [
  { id:"ig-audit", platform:"Instagram", name:"Instagram profile audit", description:"Review profile clarity, bio, links and content presentation.", rate:500, min:1, max:1, unit:"audit", eta:"1–2 business days" },
@@ -53,7 +53,7 @@ async function initialise() {
 function auth(requiredRole) {
  return async (req,res,next) => {
   try {
-   const token = (req.headers.authorization || "").replace(/^Bearer\\s+/i, "");
+   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
    if (!token) return res.status(401).json({ error:"Please sign in to continue." });
    const payload = jwt.verify(token, process.env.JWT_SECRET);
    const result = await pool.query("SELECT id,name,email,role FROM users WHERE id=$1", [payload.id]);
@@ -71,7 +71,7 @@ app.post("/api/auth/register", async (req,res) => {
   const name = String(req.body.name || "").trim();
   const email = String(req.body.email || "").trim().toLowerCase();
   const password = String(req.body.password || "");
-  if (name.length < 2 || name.length > 100 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || password.length < 10)
+  if (name.length < 2 || name.length > 100 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 10)
    return res.status(400).json({ error:"Enter your name, a valid email and a password of at least 10 characters." });
   const hash = await bcrypt.hash(password, 12);
   const result = await pool.query("INSERT INTO users(name,email,password_hash) VALUES($1,$2,$3) RETURNING id,name,email,role", [name,email,hash]);
@@ -129,6 +129,7 @@ app.patch("/api/admin/orders/:id", auth("ADMIN"), async (req,res) => {
  if (!result.rowCount) return res.status(404).json({ error:"Order not found." });
  res.json({ order:result.rows[0] });
 });
+app.use("/api", (req,res) => res.status(404).json({ error:"API endpoint not found." }));
 app.get("*", (req,res) => res.sendFile(path.join(__dirname,"index.html")));
 app.use((err,req,res,next) => { console.error(err); res.status(500).json({ error:"Unexpected server error." }); });
 initialise().then(() => app.listen(port, () => console.log("MENTOR running on port " + port))).catch(err => { console.error("Startup failed",err); process.exit(1); });
