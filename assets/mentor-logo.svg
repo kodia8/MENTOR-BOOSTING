@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" role="img" aria-labelledby="title desc">
+<title id="title">MENTOR More Premium</title><desc id="desc">Gold geometric growth emblem beside the MENTOR wordmark and More Premium tagline.</desc>
+<defs><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f8df9a"/><stop offset=".48" stop-color="#d7a943"/><stop offset="1" stop-color="#fff0bd"/></linearGradient></defs>
+<g transform="translate(16 16)">
+<rect x="0" y="0" width="188" height="188" rx="38" fill="#101d30" stroke="#526b8b" stroke-width="3"/>
+<path d="M37 137V59l31 35 27-35 27 35 30-35v78" fill="none" stroke="url(#gold)" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M45 148h98" stroke="#e8bd5c" stroke-width="5" stroke-linecap="round" opacity=".85"/>
+<path d="M117 60h35v35" fill="none" stroke="#f4d27e" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M151 60l-41 41" stroke="#f4d27e" stroke-width="8" stroke-linecap="round"/>
+</g>
+<text x="235" y="112" fill="#f4f7ff" font-family="Arial,Helvetica,sans-serif" font-size="86" font-weight="800" letter-spacing="5">MENTOR</text>
+<text x="241" y="158" fill="#e8bd5c" font-family="Arial,Helvetica,sans-serif" font-size="25" font-weight="700" letter-spacing="10">MORE PREMIUM</text>
+<path d="M240 180h472" stroke="#526b8b" stroke-width="2" opacity=".7"/>
+</svg>
