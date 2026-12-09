@@ -244,7 +244,10 @@ app.patch("/api/admin/wallet/withdrawals/:id", auth("ADMIN"), async (req,res) =>
   const w=found.rows[0];
   if(w.status==="PENDING" && status==="PAID"){await client.query("ROLLBACK");return res.status(400).json({error:"Approve the request before marking it paid."});}
   if(w.status!=="PENDING" && !(w.status==="APPROVED" && status==="PAID")){await client.query("ROLLBACK");return res.status(409).json({error:"This withdrawal has already been reviewed."});}
-  if(status==="REJECTED")await client.query("INSERT INTO wallet_transactions(user_id,amount,transaction_type,description,reference,recorded_by) VALUES($1,$2,'WITHDRAWAL_RELEASE','Rejected withdrawal refunded',$3,$4)",[w.user_id,w.amount,"WD-"+w.id,req.user.id]);
+  if(status==="REJECTED"){
+   await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE",[w.user_id]);
+   await client.query("INSERT INTO wallet_transactions(user_id,amount,transaction_type,description,reference,recorded_by) VALUES($1,$2,'WITHDRAWAL_RELEASE','Rejected withdrawal refunded',$3,$4)",[w.user_id,w.amount,"WD-"+w.id,req.user.id]);
+  }
   const updated=await client.query("UPDATE withdrawal_requests SET status=$1,admin_note=$2,reviewed_by=$3,updated_at=NOW() WHERE id=$4 RETURNING id,status,admin_note,updated_at",[status,note,req.user.id,w.id]);
   await client.query("COMMIT");
   res.json({withdrawal:updated.rows[0],message:status==="PAID"?"Withdrawal marked paid. Complete the M-Pesa transfer separately and retain its receipt.":status==="REJECTED"?"Withdrawal rejected and funds returned to customer wallet.":"Withdrawal approved. Complete the M-Pesa transfer, then mark it paid."});
