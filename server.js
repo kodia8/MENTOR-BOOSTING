@@ -183,15 +183,15 @@ app.get("/api/admin/orders", auth("ADMIN"), async (req,res) => {
 });
 app.patch("/api/admin/orders/:id", auth("ADMIN"), async (req,res) => {
  const allowed = ["PENDING","IN_REVIEW","IN_PROGRESS","COMPLETED","CANCELLED"];
- const status = String(req.body.status || "");
+ const status = req.body.status === undefined ? null : String(req.body.status);
  const notes = String(req.body.notes || "").slice(0,1000);
  const fulfilmentType = req.body.fulfilmentType === undefined ? null : String(req.body.fulfilmentType);
  const providerName = req.body.providerName === undefined ? null : String(req.body.providerName).trim().slice(0,160);
  const fulfilmentCost = req.body.fulfilmentCost === undefined ? null : Number(req.body.fulfilmentCost);
  if (fulfilmentType !== null && !["INTERNAL","EXTERNAL"].includes(fulfilmentType)) return res.status(400).json({error:"Choose MENTOR team or external provider."});
  if (fulfilmentCost !== null && (!Number.isFinite(fulfilmentCost) || fulfilmentCost < 0 || fulfilmentCost > 100000000)) return res.status(400).json({error:"Enter a valid fulfilment cost."});
- if (!allowed.includes(status)) return res.status(400).json({ error:"Invalid order status." });
- const result = await pool.query("UPDATE orders SET status=$1,notes=COALESCE(NULLIF($2,''),notes),fulfilment_type=COALESCE($3,fulfilment_type),provider_name=COALESCE($4,provider_name),fulfilment_cost=COALESCE($5,fulfilment_cost) WHERE id=$6 RETURNING id,status,notes,fulfilment_type,provider_name,fulfilment_cost", [status,notes,fulfilmentType,providerName,fulfilmentCost,req.params.id]);
+ if (status !== null && !allowed.includes(status)) return res.status(400).json({ error:"Invalid order status." });
+ const result = await pool.query("UPDATE orders SET status=COALESCE($1,status),notes=COALESCE(NULLIF($2,''),notes),fulfilment_type=COALESCE($3,fulfilment_type),provider_name=COALESCE($4,provider_name),fulfilment_cost=COALESCE($5,fulfilment_cost) WHERE id=$6 RETURNING id,status,notes,fulfilment_type,provider_name,fulfilment_cost", [status,notes,fulfilmentType,providerName,fulfilmentCost,req.params.id]);
  if (!result.rowCount) return res.status(404).json({ error:"Order not found." });
  res.json({ order:result.rows[0] });
 });
