@@ -64,6 +64,11 @@ async function initialise() {
   status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
   notes TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
  );`);
+ await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfilment_type VARCHAR(20) NOT NULL DEFAULT 'INTERNAL'");
+ await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS provider_name VARCHAR(160)");
+ await pool.query("ALTER TABLE orders ADD COLUMN IF NOT EXISTS fulfilment_cost NUMERIC(12,2) NOT NULL DEFAULT 0");
+ await pool.query("CREATE TABLE IF NOT EXISTS order_payments (id BIGSERIAL PRIMARY KEY, order_id BIGINT NOT NULL REFERENCES orders(id) ON DELETE CASCADE, amount NUMERIC(12,2) NOT NULL CHECK(amount > 0), recorded_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
+ await pool.query("CREATE TABLE IF NOT EXISTS business_expenses (id BIGSERIAL PRIMARY KEY, title VARCHAR(160) NOT NULL, category VARCHAR(40) NOT NULL DEFAULT 'Other', amount NUMERIC(12,2) NOT NULL CHECK(amount > 0), recorded_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
  if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
   const email = process.env.ADMIN_EMAIL.toLowerCase();
   const found = await pool.query("SELECT id FROM users WHERE email=$1", [email]);
@@ -180,10 +185,48 @@ app.patch("/api/admin/orders/:id", auth("ADMIN"), async (req,res) => {
  const allowed = ["PENDING","IN_REVIEW","IN_PROGRESS","COMPLETED","CANCELLED"];
  const status = String(req.body.status || "");
  const notes = String(req.body.notes || "").slice(0,1000);
+ const fulfilmentType = req.body.fulfilmentType === undefined ? null : String(req.body.fulfilmentType);
+ const providerName = req.body.providerName === undefined ? null : String(req.body.providerName).trim().slice(0,160);
+ const fulfilmentCost = req.body.fulfilmentCost === undefined ? null : Number(req.body.fulfilmentCost);
+ if (fulfilmentType !== null && !["INTERNAL","EXTERNAL"].includes(fulfilmentType)) return res.status(400).json({error:"Choose MENTOR team or external provider."});
+ if (fulfilmentCost !== null && (!Number.isFinite(fulfilmentCost) || fulfilmentCost < 0 || fulfilmentCost > 100000000)) return res.status(400).json({error:"Enter a valid fulfilment cost."});
  if (!allowed.includes(status)) return res.status(400).json({ error:"Invalid order status." });
- const result = await pool.query("UPDATE orders SET status=$1,notes=COALESCE(NULLIF($2,''),notes) WHERE id=$3 RETURNING id,status,notes", [status,notes,req.params.id]);
+ const result = await pool.query("UPDATE orders SET status=$1,notes=COALESCE(NULLIF($2,''),notes),fulfilment_type=COALESCE($3,fulfilment_type),provider_name=COALESCE($4,provider_name),fulfilment_cost=COALESCE($5,fulfilment_cost) WHERE id=$6 RETURNING id,status,notes,fulfilment_type,provider_name,fulfilment_cost", [status,notes,fulfilmentType,providerName,fulfilmentCost,req.params.id]);
  if (!result.rowCount) return res.status(404).json({ error:"Order not found." });
  res.json({ order:result.rows[0] });
+});
+
+app.get("/api/admin/finance", auth("ADMIN"), async (req,res) => {
+ try {
+  const summary=await pool.query("SELECT COALESCE((SELECT SUM(amount) FROM order_payments),0) AS collected, COALESCE((SELECT SUM(fulfilment_cost) FROM orders),0) AS fulfilment_costs, COALESCE((SELECT SUM(amount) FROM business_expenses),0) AS expenses");
+  const orders=await pool.query("SELECT o.id,o.service_name,o.total,o.status,o.fulfilment_type,o.provider_name,o.fulfilment_cost,u.name AS customer_name,COALESCE((SELECT SUM(p.amount) FROM order_payments p WHERE p.order_id=o.id),0) AS paid_amount FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 300");
+  const expenses=await pool.query("SELECT id,title,category,amount,created_at FROM business_expenses ORDER BY created_at DESC LIMIT 100");
+  const row=summary.rows[0], collected=Number(row.collected), fulfilmentCosts=Number(row.fulfilment_costs), expenseTotal=Number(row.expenses);
+  res.json({summary:{collected,fulfilmentCosts,expenses:expenseTotal,profit:collected-fulfilmentCosts-expenseTotal},orders:orders.rows,expenses:expenses.rows});
+ }catch(e){console.error(e);res.status(500).json({error:"Could not load finance records."});}
+});
+app.post("/api/admin/expenses", auth("ADMIN"), async (req,res) => {
+ try {
+  const title=String(req.body.title||"").trim().slice(0,160), category=String(req.body.category||"Other").trim(), amount=Number(req.body.amount);
+  if(title.length<2||!Number.isFinite(amount)||amount<=0||amount>100000000)return res.status(400).json({error:"Enter a description and a valid positive expense amount."});
+  if(!["Hosting","Software","Marketing","Operations","Other"].includes(category))return res.status(400).json({error:"Choose a valid expense category."});
+  const result=await pool.query("INSERT INTO business_expenses(title,category,amount,recorded_by) VALUES($1,$2,$3,$4) RETURNING id,title,category,amount,created_at",[title,category,amount,req.user.id]);
+  res.status(201).json({expense:result.rows[0]});
+ }catch(e){console.error(e);res.status(500).json({error:"Could not save expense."});}
+});
+app.post("/api/admin/orders/:id/payments", auth("ADMIN"), async (req,res) => {
+ const amount=Number(req.body.amount);
+ if(!Number.isFinite(amount)||amount<=0||amount>100000000)return res.status(400).json({error:"Enter a valid positive payment amount."});
+ const client=await pool.connect();
+ try{
+  await client.query("BEGIN");
+  const order=await client.query("SELECT id,total FROM orders WHERE id=$1 FOR UPDATE",[req.params.id]);
+  if(!order.rowCount){await client.query("ROLLBACK");return res.status(404).json({error:"Order not found."});}
+  const paid=await client.query("SELECT COALESCE(SUM(amount),0) AS amount FROM order_payments WHERE order_id=$1",[req.params.id]);
+  if(Number(paid.rows[0].amount)+amount>Number(order.rows[0].total)){await client.query("ROLLBACK");return res.status(400).json({error:"Payment exceeds the remaining order balance."});}
+  const saved=await client.query("INSERT INTO order_payments(order_id,amount,recorded_by) VALUES($1,$2,$3) RETURNING id,amount,created_at",[req.params.id,amount,req.user.id]);
+  await client.query("COMMIT");res.status(201).json({payment:saved.rows[0]});
+ }catch(e){await client.query("ROLLBACK");console.error(e);res.status(500).json({error:"Could not record payment."});}finally{client.release();}
 });
 app.use("/api", (req,res) => res.status(404).json({ error:"API endpoint not found." }));
 app.get("*", (req,res) => res.sendFile(path.join(__dirname,"index.html")));
