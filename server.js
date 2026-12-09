@@ -8,6 +8,10 @@ const path = require("path");
 
 const app = express();
 const port = process.env.PORT || 10000;
+if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+ console.error("JWT_SECRET must be configured with at least 32 characters.");
+ process.exit(1);
+}
 const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false });
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "20kb" }));
