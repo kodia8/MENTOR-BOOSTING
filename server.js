@@ -4,6 +4,7 @@ const rateLimit = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const { Pool } = require("pg");
+const { ensureMpesaTables, registerMpesaRoutes } = require("./mpesa");
 const path = require("path");
 
 const app = express();
@@ -74,6 +75,7 @@ async function initialise() {
  await pool.query("CREATE INDEX IF NOT EXISTS wallet_transactions_user_created_idx ON wallet_transactions(user_id,created_at DESC)");
  await pool.query("CREATE TABLE IF NOT EXISTS withdrawal_requests (id BIGSERIAL PRIMARY KEY, user_id BIGINT NOT NULL REFERENCES users(id), amount NUMERIC(12,2) NOT NULL CHECK(amount >= 50), mpesa_phone VARCHAR(20) NOT NULL, status VARCHAR(20) NOT NULL DEFAULT 'PENDING', admin_note VARCHAR(500), reviewed_by BIGINT REFERENCES users(id), created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())");
  await pool.query("CREATE INDEX IF NOT EXISTS withdrawal_requests_status_created_idx ON withdrawal_requests(status,created_at DESC)");
+ await ensureMpesaTables(pool);
  if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
   const email = process.env.ADMIN_EMAIL.toLowerCase();
   const found = await pool.query("SELECT id FROM users WHERE email=$1", [email]);
@@ -98,6 +100,8 @@ function auth(requiredRole) {
   } catch { return res.status(401).json({ error:"Your session has expired. Please sign in again." }); }
  };
 }
+registerMpesaRoutes(app, { pool, auth });
+
 app.get("/api/health", async (req,res) => {
  try {
   await pool.query("SELECT 1");
