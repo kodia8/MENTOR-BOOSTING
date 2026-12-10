@@ -30,8 +30,16 @@ function config() {
 }
 
 async function readSafaricomResponse(response) {
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.errorMessage || body.error_description || "Safaricom request failed.");
+  const raw = await response.text();
+  let body = {};
+  try { body = raw ? JSON.parse(raw) : {}; }
+  catch { body = { responseText: raw.slice(0, 300) }; }
+  if (!response.ok) {
+    const error = new Error(body.errorMessage || body.error_description || body.responseText || "Safaricom request failed.");
+    error.httpStatus = response.status;
+    error.safaricomCode = body.errorCode || body.code || null;
+    throw error;
+  }
   return body;
 }
 
@@ -67,6 +75,7 @@ function registerMpesaRoutes(app, { pool, auth }) {
 
   app.post("/api/wallet/deposits", auth(), async (req, res) => {
     let paymentId;
+    let stage = "configuration";
     try {
       const cfg = config();
       const amount = Number(req.body.amount);
@@ -76,7 +85,9 @@ function registerMpesaRoutes(app, { pool, auth }) {
 
       const saved = await pool.query("INSERT INTO mpesa_payments(user_id,amount,phone) VALUES($1,$2,$3) RETURNING id", [req.user.id, amount, phone]);
       paymentId = saved.rows[0].id;
+      stage = "OAuth token";
       const token = await accessToken(cfg);
+      stage = "STK Push";
       const timestamp = timestampEAT();
       const password = Buffer.from(cfg.shortcode + cfg.passkey + timestamp).toString("base64");
       const response = await fetch(SANDBOX_URL + "/mpesa/stkpush/v1/processrequest", {
@@ -99,7 +110,13 @@ function registerMpesaRoutes(app, { pool, auth }) {
       return res.status(202).json({ paymentId, status: "PENDING", message: data.CustomerMessage || "Check your phone and complete the M-Pesa prompt. Your wallet will update after Safaricom confirms payment." });
     } catch (error) {
       if (paymentId) await pool.query("UPDATE mpesa_payments SET status='FAILED',result_description=$1,updated_at=NOW() WHERE id=$2 AND status='PENDING'", ["Payment request could not be started.", paymentId]).catch(() => {});
-      console.error("M-PESA STK request failed:", error.message);
+      console.error("M-PESA request diagnostic:", {
+        stage,
+        httpStatus: error.httpStatus || null,
+        safaricomCode: error.safaricomCode || null,
+        errorName: error.name || "Error",
+        message: String(error.message || "Unknown error").slice(0, 300)
+      });
       const safeConfigError = error.message.includes("configuration") || error.message.includes("Sandbox") || error.message.includes("HTTPS");
       return res.status(503).json({ error: safeConfigError ? error.message : "M-Pesa is temporarily unavailable. Please try again later." });
     }
