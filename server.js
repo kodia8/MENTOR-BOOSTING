@@ -111,6 +111,18 @@ app.get("/api/health", async (req,res) => {
   res.status(503).json({ status:"unavailable", app:"MENTOR", database:"disconnected" });
  }
 });
+app.get("/api/admin/overview", auth("ADMIN"), async (req,res) => {
+ try {
+  const [customers,orders,pending,support,recent] = await Promise.all([
+   pool.query("SELECT COUNT(*)::int AS count FROM users WHERE role='CUSTOMER'"),
+   pool.query("SELECT COUNT(*)::int AS count FROM orders"),
+   pool.query("SELECT COUNT(*)::int AS count FROM orders WHERE status IN ('PENDING','IN_REVIEW')"),
+   pool.query("SELECT COUNT(*)::int AS count FROM support_requests WHERE status <> 'RESOLVED'"),
+   pool.query("SELECT o.id,o.service_name,o.status,o.created_at,u.name AS customer_name,u.email AS customer_email FROM orders o JOIN users u ON u.id=o.user_id ORDER BY o.created_at DESC LIMIT 8")
+  ]);
+  res.json({stats:{customers:customers.rows[0].count,orders:orders.rows[0].count,pending:pending.rows[0].count,openSupport:support.rows[0].count},recentOrders:recent.rows});
+ } catch(e) { console.error("Admin overview failed:",e.message); res.status(500).json({error:"Could not load the admin dashboard."}); }
+});
 app.get("/api/services", (req,res) => res.json({ services }));
 app.post("/api/auth/register", async (req,res) => {
  try {
