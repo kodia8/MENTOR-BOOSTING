@@ -102,7 +102,7 @@ function setUser(user){currentUser=user;$("userLabel").textContent=user?user.nam
 async function loadMe(){ $("loadingStatus").textContent="Checking your account…";if(!token){setUser(null);return}try{const d=await api("/me");setUser(d.user)}catch{token="";localStorage.removeItem("mentor_token");setUser(null)}}
 function openAuth(mode="login"){authMode=mode;$("authTitle").textContent=mode==="login"?"Sign in":"Create account";$("authSubtitle").textContent=mode==="login"?"Access your customer workspace.":"Create your secure customer account."; $("nameField").classList.toggle("hide",mode==="login");$("authSubmit").textContent=mode==="login"?"Sign in":"Create account";$("switchAuth").textContent=mode==="login"?"Create an account":"I already have an account";$("authMessage").className="message";$("authModal").classList.add("show")}
 $("authBtn").addEventListener("click",()=>currentUser?go("account"):openAuth());$("closeModal").addEventListener("click",()=>$("authModal").classList.remove("show"));$("switchAuth").addEventListener("click",e=>{e.preventDefault();openAuth(authMode==="login"?"register":"login")});
-$("authSubmit").addEventListener("click",async()=>{try{const body={email:$("authEmail").value,password:$("authPassword").value};if(authMode==="register")body.name=$("authName").value;const d=await api("/auth/"+authMode,{method:"POST",body:JSON.stringify(body)});token=d.token;localStorage.setItem("mentor_token",token);setUser(d.user);$("authModal").classList.remove("show");go("overview")}catch(e){message("authMessage",e.message,"err")}});
+$("authSubmit").addEventListener("click",async()=>{try{const body={email:$("authEmail").value,password:$("authPassword").value};if(authMode==="register")body.name=$("authName").value;const d=await api("/auth/"+authMode,{method:"POST",body:JSON.stringify(body)});token=d.token;localStorage.setItem("mentor_token",token);setUser(d.user);$("authModal").classList.remove("show");if(location.pathname.replace(/\\/+$/,"")==="/admin"){if(d.user.role!=="ADMIN"){token="";localStorage.removeItem("mentor_token");setUser(null);openAuth();message("authMessage","This sign-in is not an administrator account.","err");return}go("admindashboard")}else go("overview")}catch(e){message("authMessage",e.message,"err")}});
 $("signoutBtn").addEventListener("click",()=>{token="";localStorage.removeItem("mentor_token");setUser(null);renderAccount();go("overview")});
 function renderFilters(){const cats=["All",...new Set(services.map(s=>s.platform))];$("filters").innerHTML=cats.map(c=>'<button class="chip '+(c===activeCategory?"active":"")+'" data-cat="'+c+'">'+c+'</button>').join("");$("filters").querySelectorAll("button").forEach(b=>b.addEventListener("click",()=>{activeCategory=b.dataset.cat;renderFilters();renderSelect()}))}
 function filtered(){return services.filter(s=>activeCategory==="All"||s.platform===activeCategory)}
@@ -198,6 +198,10 @@ $("refreshOrders").addEventListener("click",loadOrders);$("refreshAdminDashboard
   await Promise.all([loadServices(),loadMe()]);
   await loadStats();
   renderAccount();
+  if(location.pathname.replace(/\\/+$/,"")==="/admin"){
+   if(currentUser&&currentUser.role==="ADMIN")go("admindashboard");
+   else openAuth();
+  }
  }finally{
   $("loadingStatus").textContent="Your workspace is ready.";
   window.setTimeout(()=> $("loadingScreen").classList.add("is-hidden"),350);
