@@ -34,6 +34,12 @@
 <section class="page" id="page-wallet">
  <div class="welcome"><div><div class="eyebrow">CUSTOMER WALLET</div><h1>My wallet</h1><p>View wallet credits, transaction history and withdrawal requests.</p></div><button class="btn secondary" id="refreshWallet">Refresh wallet</button></div>
  <div class="grid4"><div class="stat"><small>Available balance</small><strong id="walletBalance">KSh 0.00</strong></div><div class="stat"><small>Minimum withdrawal</small><strong>KSh 50</strong></div><div class="stat"><small>Pending withdrawals</small><strong id="walletPending">0</strong></div><div class="stat"><small>Wallet currency</small><strong>KES</strong></div></div>
+ <div class="card" style="margin:16px 0"><h2>Add funds with M-Pesa</h2><p class="sub">Sandbox testing only. No real money is collected in this environment.</p>
+  <div class="cols"><div><div class="field"><label for="depositAmount">Deposit amount (KES)</label><input id="depositAmount" type="number" min="1" max="150000" step="1" placeholder="Enter amount"></div>
+  <div class="field"><label for="depositPhone">M-Pesa phone number</label><input id="depositPhone" type="tel" placeholder="07XXXXXXXX"></div>
+  <div id="depositMessage" class="message"></div><button class="btn full" id="startDeposit">Test M-Pesa deposit</button></div>
+  <div class="notice" id="depositStatus">After starting a test deposit, approve the prompt in the sandbox test flow. The wallet is credited only after server-side verification.</div></div>
+ </div>
  <div class="cols"><div class="card"><h2>Request M-Pesa withdrawal</h2><p class="sub">Withdrawals are reviewed by an administrator. Funds are reserved while a request is pending.</p>
   <div class="field"><label for="withdrawAmount">Amount (KES)</label><input id="withdrawAmount" type="number" min="50" step="1" placeholder="Minimum 50"></div>
   <div class="field"><label for="withdrawPhone">M-Pesa phone number</label><input id="withdrawPhone" type="tel" placeholder="07XXXXXXXX"></div>
@@ -129,6 +135,40 @@ async function loadWalletAdmin(){
  }catch(e){$("adminWithdrawals").textContent=e.message}
 }
 $("requestWithdrawal").addEventListener("click",async()=>{try{const amount=Number($("withdrawAmount").value),phone=$("withdrawPhone").value.trim();const d=await api("/wallet/withdrawals",{method:"POST",body:JSON.stringify({amount,phone})});message("withdrawMessage",d.message);$("withdrawAmount").value="";loadWallet()}catch(e){message("withdrawMessage",e.message,"err")}});
+async function pollDepositStatus(paymentId, attempt=0){
+ try{
+  const data=await api("/wallet/deposits/"+encodeURIComponent(paymentId));
+  const p=data.payment;
+  if(p.status==="SUCCESS"){
+   $("depositStatus").textContent="Payment verified. Receipt: "+(p.mpesa_receipt_number||"confirmed")+". Your wallet has been credited.";
+   message("depositMessage","Deposit successful: "+money(p.amount),"ok");
+   await loadWallet();
+   return;
+  }
+  if(p.status==="FAILED"){
+   $("depositStatus").textContent=p.result_description||"Payment was not completed. No wallet credit was made.";
+   message("depositMessage","Payment not completed. You can try again.","err");
+   return;
+  }
+  $("depositStatus").textContent="Waiting for Safaricom confirmation…";
+  if(attempt<20)setTimeout(()=>pollDepositStatus(paymentId,attempt+1),4000);
+  else $("depositStatus").textContent="Still awaiting confirmation. Use Refresh wallet later; do not pay again until you check the status.";
+ }catch(e){$("depositStatus").textContent=e.message}
+}
+$("startDeposit").addEventListener("click",async()=>{
+ const button=$("startDeposit");
+ try{
+  const amount=Number($("depositAmount").value),phone=$("depositPhone").value.trim();
+  if(!Number.isInteger(amount)||amount<1||amount>150000)throw new Error("Enter a whole-number amount from KSh 1 to KSh 150,000.");
+  if(!phone)throw new Error("Enter your M-Pesa phone number.");
+  button.disabled=true;message("depositMessage","Sending sandbox STK Push…");$("depositStatus").textContent="Contacting Safaricom Sandbox…";
+  const data=await api("/wallet/deposits",{method:"POST",body:JSON.stringify({amount,phone})});
+  message("depositMessage",data.message,"ok");$("depositAmount").value="";
+  if(data.paymentId)pollDepositStatus(data.paymentId);
+ }catch(e){message("depositMessage",e.message,"err");$("depositStatus").textContent="No confirmed payment yet."}
+ finally{button.disabled=false}
+});
+
 $("refreshWallet").addEventListener("click",loadWallet);$("refreshWalletAdmin").addEventListener("click",loadWalletAdmin);
 $("issueCredit").addEventListener("click",async()=>{try{const email=$("creditEmail").value.trim(),amount=Number($("creditAmount").value),reason=$("creditReason").value.trim();const d=await api("/admin/wallet/credit",{method:"POST",body:JSON.stringify({email,amount,reason})});message("creditMessage","Wallet credit recorded: "+money(d.transaction.amount));$("creditEmail").value="";$("creditAmount").value="";$("creditReason").value="";loadWalletAdmin()}catch(e){message("creditMessage",e.message,"err")}});
 
